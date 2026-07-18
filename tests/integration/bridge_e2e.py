@@ -30,7 +30,7 @@ _SERVER_SNIPPET = """
 import sys
 sys.path.insert(0, {scripts!r})
 import fxhoudinimcp_server.startup as startup
-startup.start()  # blocks in hython, serving requests
+startup.start(port={port})  # blocks in hython, serving requests
 import time
 time.sleep(3600)
 """
@@ -101,7 +101,11 @@ def main() -> int:
     env = os.environ.copy()
     env["FXHOUDINIMCP_PORT"] = str(port)
     server = subprocess.Popen(
-        [str(hython), "-c", _SERVER_SNIPPET.format(scripts=scripts)],
+        [
+            str(hython),
+            "-c",
+            _SERVER_SNIPPET.format(scripts=scripts, port=port),
+        ],
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

@@ -8,16 +8,30 @@ from __future__ import annotations
 # Built-in
 import json
 import os
-import time
 import urllib.parse
 import urllib.request
 
+from fxhoudinimcp_server.config import max_request_bytes
+from fxhoudinimcp_server.security import AUTH_HEADER, get_or_create_auth_token
+
 _server_started = False
+_hwebserver_started = False
 _port = 8100
 
 
 def _health_url(port: int) -> str:
     return f"http://127.0.0.1:{port}/api"
+
+
+def _hwebserver_settings(port: int) -> dict:
+    """Return the restrictive named-port settings for Houdini's server."""
+    return {
+        "PORT": port,
+        "ADDRESS": "127.0.0.1",
+        "IPV6": False,
+        "ALLOWED_HOSTS": ["127.0.0.1", "localhost"],
+        "USE_X_FORWARDED_HOST": False,
+    }
 
 
 def _health_body() -> bytes:
@@ -27,14 +41,20 @@ def _health_body() -> bytes:
 
 
 def _query_health(port: int, timeout: float = 0.5) -> dict | None:
-    request = urllib.request.Request(
+    request = urllib.request.Request(  # noqa: S310 - fixed loopback HTTP URL
         _health_url(port),
         data=_health_body(),
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json, */*",
+            AUTH_HEADER: get_or_create_auth_token(),
+        },
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urllib.request.urlopen(  # noqa: S310 - fixed loopback HTTP URL
+            request, timeout=timeout
+        ) as response:
             payload = response.read().decode("utf-8")
     except Exception:
         return None
@@ -46,23 +66,6 @@ def _query_health(port: int, timeout: float = 0.5) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _wait_for_current_process_health(
-    port: int,
-    timeout_seconds: float = 3.0,
-) -> dict | None:
-    deadline = time.time() + max(0.0, timeout_seconds)
-    current_pid = os.getpid()
-    last_health = None
-    while time.time() < deadline:
-        health = _query_health(port)
-        if health is not None:
-            last_health = health
-            if health.get("pid") == current_pid:
-                return health
-        time.sleep(0.1)
-    return last_health
-
-
 def start(port: int | None = None) -> None:
     """Start the FXHoudini-MCP server.
 
@@ -71,56 +74,77 @@ def start(port: int | None = None) -> None:
     Args:
         port: Port for hwebserver. Defaults to FXHOUDINIMCP_PORT env var or 8100.
     """
-    global _server_started, _port
+    global _hwebserver_started, _server_started, _port
 
     if _server_started:
         print("[fxhoudinimcp] Server already running")
         return
 
-    _port = port or int(os.environ.get("FXHOUDINIMCP_PORT", "8100"))
+    # ``stop()`` intentionally leaves Houdini's shared web server alive. In
+    # that case starting again only needs to reopen the command-dispatch gate.
+    if _hwebserver_started:
+        _server_started = True
+        print(f"[fxhoudinimcp] Server resumed on port {_port}")
+        return
 
-    # Import handlers to trigger registration via register_handler() calls
-    from fxhoudinimcp_server import handlers  # noqa: F401
+    _port = (
+        int(port)
+        if port is not None
+        else int(os.environ.get("FXHOUDINIMCP_PORT", "8100"))
+    )
+    if not 1 <= _port <= 65535:
+        raise ValueError("FXHOUDINIMCP_PORT must be between 1 and 65535")
 
-    # Import hwebserver_app to register the API functions
-    from fxhoudinimcp_server import hwebserver_app  # noqa: F401
-
-    # Start hwebserver if not already running. In Houdini 20.5+ it may already
-    # be running for built-in features; in that case registering the functions
-    # above is enough. Either way, prove the HTTP endpoint is reachable before
-    # advertising readiness.
     import hwebserver
 
-    run_error = None
-    try:
-        hwebserver.run(_port, debug=False)
-    except Exception as exc:
-        run_error = exc
+    # Import handlers and hwebserver_app to register commands/API functions.
+    from fxhoudinimcp_server import handlers as _handlers  # noqa: F401
+    from fxhoudinimcp_server import hwebserver_app as _hwebserver_app  # noqa: F401
 
-    health = _wait_for_current_process_health(_port)
-    if health is None:
-        _server_started = False
-        detail = f": {run_error}" if run_error is not None else ""
-        raise RuntimeError(
-            f"hwebserver did not answer mcp.health on port {_port}{detail}"
-        )
+    # Detect another authenticated FXHoudini endpoint before asking Houdini to
+    # bind. This request is safe here because our own web server has not been
+    # started yet, so it cannot deadlock Houdini's UI-ready callback.
+    existing = _query_health(_port)
+    if existing is not None:
+        health_pid = existing.get("pid")
+        if health_pid != os.getpid():
+            raise RuntimeError(
+                f"hwebserver port {_port} is owned by another Houdini process "
+                f"(pid {health_pid}), current pid {os.getpid()}"
+            )
+        _hwebserver_started = True
+        _server_started = True
+        print(f"[fxhoudinimcp] Server resumed on port {_port}")
+        return
 
-    health_pid = health.get("pid")
-    if health_pid != os.getpid():
-        _server_started = False
-        raise RuntimeError(
-            "hwebserver port {} is owned by another Houdini process "
-            "(pid {}), current pid {}".format(_port, health_pid, os.getpid())
-        )
-
+    # API handlers can be called as soon as hwebserver begins accepting
+    # connections. Set the gate before run(): in graphical Houdini run()
+    # returns after starting a background thread, while in hython it blocks and
+    # serves requests on this call.
     _server_started = True
-    print(
-        "[fxhoudinimcp] Server ready on port {} "
-        "(Houdini {}, pid {})".format(
+    _hwebserver_started = True
+    try:
+        hwebserver.run(
             _port,
-            health.get("houdini_version", "unknown"),
-            health.get("pid", "unknown"),
+            debug=False,
+            max_num_threads=2,
+            max_in_memory_file_upload_size=64 * 1024,
+            max_request_size=max_request_bytes(),
+            settings=_hwebserver_settings(_port),
         )
+    except Exception as exc:
+        _server_started = False
+        _hwebserver_started = False
+        raise RuntimeError(
+            f"hwebserver failed to start on port {_port}: "
+            f"{type(exc).__name__}: {exc!r}"
+        ) from exc
+
+    import hou
+
+    print(
+        f"[fxhoudinimcp] Server ready on port {_port} "
+        f"(Houdini {hou.applicationVersionString()}, pid {os.getpid()})"
     )
 
 
@@ -148,10 +172,6 @@ def get_port() -> int:
 
 def ensure_running() -> None:
     """Start the server if it's not already running."""
-    global _server_started
     if _server_started:
-        health = _wait_for_current_process_health(_port, timeout_seconds=0.5)
-        if health is not None and health.get("pid") == os.getpid():
-            return
-        _server_started = False
+        return
     start()

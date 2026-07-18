@@ -9,7 +9,7 @@
   <p align="center">
     The most comprehensive MCP server for SideFX Houdini.
     <br/>
-    179 tools across 22 categories, covering every major Houdini context.
+    175 tools by default (179 with trusted code execution enabled), covering every major Houdini context.
     <br/><br/>
   </p>
 
@@ -36,6 +36,9 @@
 
 </div>
 
+> This is [Alan-Zip's security-hardened fork](https://github.com/Alan-Zip/fxhoudinimcp)
+> of the original [healkeiser/fxhoudinimcp](https://github.com/healkeiser/fxhoudinimcp).
+
 <!-- TABLE OF CONTENTS -->
 ## Table of Contents
 
@@ -53,7 +56,9 @@
 
 A comprehensive [MCP](https://modelcontextprotocol.io/) (Model Context Protocol) server for [SideFX Houdini](https://www.sidefx.com/). Connects AI assistants like Claude directly to Houdini's Python API, enabling natural language control over scene building, simulation setup, rendering, and more.
 
-**179 tools**, **8 resources**, and **6 workflow prompts** out of the box.
+**175 tools**, **8 resources**, and **6 workflow prompts** out of the box.
+Four direct interpreter/environment tools are available only through an explicit
+trusted-session opt-in.
 
 <!-- FEATURES -->
 ## Features
@@ -74,7 +79,7 @@ A comprehensive [MCP](https://modelcontextprotocol.io/) (Model Context Protocol)
 | **Animation** | 9 | Keyframes, playbar control, frame range |
 | **Rendering** | 9 | Viewport capture, render nodes, settings, render launch |
 | **VEX** | 5 | Create/edit wrangles, validate VEX code |
-| **Code Execution** | 4 | Python, HScript, expressions, env variables |
+| **Code Execution (opt-in)** | 4 | Python, HScript, expressions, env variables |
 | **Viewport/UI** | 13 | Pane management, screenshots, status messages, error detection |
 | **Scene Context** | 8 | Network overview, cook chain, selection, scene summary, error analysis |
 | **Workflows** | 8 | One-call Pyro/RBD/FLIP/Vellum setup, SOP chains, render config |
@@ -97,7 +102,7 @@ flowchart LR
 
     subgraph MCP[" ⚡ FXHoudini MCP Server "]
         direction TB
-        B1("🔧 179 tools")
+        B1("🔧 175 safe-default tools")
         B2("📦 8 Resources")
         B3("💬 6 Prompts")
     end
@@ -111,7 +116,7 @@ flowchart LR
     end
 
     Client -. "MCP Protocol · stdio" .-> MCP
-    MCP -. "HTTP / JSON · port 8100" .-> Houdini
+    MCP -. "Authenticated local HTTP / JSON · port 8100" .-> Houdini
 
     classDef clientBox fill:#f0f4ff,stroke:#b8c9e8,stroke-width:1px,color:#2d3748,rx:12,ry:12
     classDef mcpBox fill:#eef6f0,stroke:#a8d5b8,stroke-width:1px,color:#2d3748,rx:12,ry:12
@@ -129,7 +134,10 @@ flowchart LR
     class C1,C2,C3 houdiniNode
 ```
 
-Uses Houdini's built-in `hwebserver`. No custom socket servers, no rpyc. Uses `hdefereval.executeInMainThreadWithResult()` to safely run `hou.*` calls on the main thread.
+Uses Houdini's built-in `hwebserver` with loopback enforcement and per-user
+authentication. No custom socket servers, no rpyc. Uses
+`hdefereval.executeInMainThreadWithResult()` to safely run `hou.*` calls on the
+main thread.
 
 <!-- INSTALLATION -->
 <!-- --8<-- [start:installation] -->
@@ -190,7 +198,7 @@ Copy the contents of `houdini/` into your Houdini user preferences directory so 
       "command": "python",
       "args": ["-m", "fxhoudinimcp"],
       "env": {
-        "HOUDINI_HOST": "localhost",
+        "HOUDINI_HOST": "127.0.0.1",
         "HOUDINI_PORT": "8100"
       }
     }
@@ -231,15 +239,39 @@ Or to scope it to a single project, add a `.mcp.json` in the project root:
 <!-- --8<-- [end:installation] -->
 
 <!-- USAGE -->
+## Security defaults
+
+This fork treats the Houdini bridge as a local privileged control surface:
+
+- Every Houdini RPC requires a random per-user token. Both processes create or
+  read it automatically from `~/.fxhoudinimcp/auth-token`; do not put the token
+  in MCP configuration files.
+- Requests from non-loopback clients are rejected. `HOUDINI_HOST` accepts only
+  `localhost`, `127.0.0.1`, or `::1`; use a loopback SSH tunnel for remote work.
+- Direct Python, HScript, expression evaluation, and environment-variable tools
+  are not advertised or executable unless `FXHOUDINIMCP_ENABLE_CODE_EXECUTION=1`
+  is set in both Houdini and the MCP process.
+- MCP itself uses `stdio`. Network MCP transports require the separate explicit
+  opt-in `FXHOUDINIMCP_ALLOW_NETWORK_MCP=1` and are not secured by the Houdini
+  bridge token.
+- Request and response bodies are bounded, commands are serialized, and remote
+  error responses omit Python tracebacks by default.
+
+The normal node tools can still create powerful Houdini graphs, including nodes
+that read/write files or launch work. An authenticated MCP client must therefore
+be treated as trusted; this is guard-railing, not a Houdini sandbox. See
+[`SECURITY.md`](SECURITY.md) for the threat model and token rotation procedure.
+
 ## Usage
 
 Launch Houdini normally. The plugin auto-starts once when the UI is ready (controlled by `FXHOUDINIMCP_AUTOSTART` env var). The startup script uses `uiready.py`, which stacks correctly with other Houdini packages. You can also toggle it manually via the **MCP Server** shelf tool.
 
-Startup verifies that Houdini's `mcp.health` endpoint answers from the current
-Houdini process before printing that the server is ready. If your assistant
-cannot reach Houdini after an app restart, call `get_houdini_connection_status`
-for structured diagnostics, then relaunch Houdini or align `FXHOUDINIMCP_PORT`
-and `HOUDINI_PORT` if another process owns the port.
+Startup rejects an authenticated bridge already owned by another Houdini
+process, binds its new listener to `127.0.0.1`, and reports readiness after
+Houdini starts the server. If your assistant cannot reach Houdini after an app
+restart, call `get_houdini_connection_status` for structured diagnostics, then
+relaunch Houdini or align `FXHOUDINIMCP_PORT` and `HOUDINI_PORT` if another
+process owns the port.
 
 Once connected, your AI assistant can:
 
@@ -256,12 +288,20 @@ Once connected, your AI assistant can:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `HOUDINI_HOST` | `localhost` | Houdini host address |
+| `HOUDINI_HOST` | `127.0.0.1` | Loopback Houdini address; remote hosts are rejected |
 | `HOUDINI_PORT` | `8100` | Houdini hwebserver port |
 | `FXHOUDINIMCP_PORT` | `8100` | Port for the Houdini plugin to listen on |
 | `FXHOUDINIMCP_AUTOSTART` | `1` | Set to `0` to disable auto-start |
 | `FXHOUDINIMCP_AUTO_LAYOUT` | `1` | Set to `0` to disable automatic node layout (preserves manual layouts) |
-| `MCP_TRANSPORT` | `stdio` | MCP transport (`stdio` or `streamable-http`) |
+| `FXHOUDINIMCP_TOKEN_FILE` | `~/.fxhoudinimcp/auth-token` | Shared per-user token file |
+| `FXHOUDINIMCP_ENABLE_CODE_EXECUTION` | `0` | Opt in to direct interpreter/environment tools |
+| `FXHOUDINIMCP_MAX_REQUEST_BYTES` | `1048576` | Maximum bridge request body |
+| `FXHOUDINIMCP_MAX_RESPONSE_BYTES` | `8388608` | Maximum bridge response body |
+| `FXHOUDINIMCP_HTTP_TIMEOUT` | `120` | Standalone bridge HTTP timeout in seconds (5-600) |
+| `FXHOUDINIMCP_COMMAND_TIMEOUT` | `120` | Houdini command timeout in seconds |
+| `FXHOUDINIMCP_EXPOSE_TRACEBACKS` | `0` | Include local handler tracebacks in authenticated error responses |
+| `FXHOUDINIMCP_ALLOW_NETWORK_MCP` | `0` | Allow a non-stdio MCP transport; does not add MCP authentication |
+| `MCP_TRANSPORT` | `stdio` | Network modes are separately gated |
 | `LOG_LEVEL` | `INFO` | Logging level |
 
 <!-- DEVELOPMENT -->
@@ -285,7 +325,8 @@ python tests/run_integration.py
 ```
 
 Unit tests mock `hou` and run anywhere. The integration suite in
-`tests/integration/` executes all 179 commands against live Houdini via
+`tests/integration/` executes all 179 commands (including the four test-scoped
+code-execution opt-ins) against live Houdini via
 `hython` — including end-to-end user scenarios (procedural modeling,
 simulation, animation, lookdev) — and prints per-command timing and
 coverage reports; it is skipped automatically when `hou` is not
@@ -298,14 +339,16 @@ server's own bridge).
 
 1. **Houdini Plugin** (`houdini/`): Runs inside Houdini's Python environment. Registers `@hwebserver.apiFunction` endpoints that receive JSON commands. Uses `hdefereval.executeInMainThreadWithResult()` to safely execute `hou.*` calls on the main thread.
 
-2. **MCP Server** (`python/fxhoudinimcp/`): A standalone Python process using FastMCP. Exposes 179 tools, 8 resources, and 6 prompts via the MCP protocol. Forwards tool calls to Houdini over HTTP.
+2. **MCP Server** (`python/fxhoudinimcp/`): A standalone Python process using FastMCP. Exposes 175 tools by default (179 in an explicitly trusted code-execution session), 8 resources, and 6 prompts via the MCP protocol. Forwards tool calls to Houdini over authenticated local HTTP.
 
 3. **Bridge** (`python/fxhoudinimcp/bridge.py`): Async HTTP client that sends commands to Houdini's hwebserver and deserializes responses. Handles connection errors and timeouts.
 
 <!-- CONTACT -->
 ## Contact
 
-Project Link: [fxhoudinimcp](https://github.com/healkeiser/fxhoudinimcp)
+Fork: [Alan-Zip/fxhoudinimcp](https://github.com/Alan-Zip/fxhoudinimcp)
+
+Upstream: [healkeiser/fxhoudinimcp](https://github.com/healkeiser/fxhoudinimcp)
 
 <p align='center'>
   <!-- GitHub profile -->

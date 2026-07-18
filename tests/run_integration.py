@@ -93,6 +93,9 @@ def main() -> int:
     if env.get("PYTHONPATH"):
         python_path.append(env["PYTHONPATH"])
     env["PYTHONPATH"] = os.pathsep.join(python_path)
+    # The live suite deliberately covers all four opt-in code handlers. Keep
+    # this capability scoped to the child hython test process.
+    env.setdefault("FXHOUDINIMCP_ENABLE_CODE_EXECUTION", "1")
 
     print(f"Using hython: {hython}")
     command = [

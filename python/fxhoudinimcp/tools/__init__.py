@@ -6,11 +6,13 @@ Each submodule uses the `@mcp.tool()` decorator at import time.
 
 from __future__ import annotations
 
-# Built-in
+import importlib
 import json
 
 # Third-party
 from mcp.types import ImageContent, TextContent
+
+from fxhoudinimcp.config import code_execution_enabled
 
 
 def result_with_image(result: dict) -> list[TextContent | ImageContent]:
@@ -35,26 +37,34 @@ def result_with_image(result: dict) -> list[TextContent | ImageContent]:
     return content
 
 
-# Internal
-from fxhoudinimcp.tools import scene  # noqa: F401
-from fxhoudinimcp.tools import nodes  # noqa: F401
-from fxhoudinimcp.tools import graph  # noqa: F401
-from fxhoudinimcp.tools import help  # noqa: F401
-from fxhoudinimcp.tools import parameters  # noqa: F401
-from fxhoudinimcp.tools import code  # noqa: F401
-from fxhoudinimcp.tools import dops  # noqa: F401
-from fxhoudinimcp.tools import animation  # noqa: F401
-from fxhoudinimcp.tools import rendering  # noqa: F401
-from fxhoudinimcp.tools import viewport  # noqa: F401
-from fxhoudinimcp.tools import tops  # noqa: F401
-from fxhoudinimcp.tools import cops  # noqa: F401
-from fxhoudinimcp.tools import hda  # noqa: F401
-from fxhoudinimcp.tools import vex  # noqa: F401
-from fxhoudinimcp.tools import geometry  # noqa: F401
-from fxhoudinimcp.tools import lops  # noqa: F401
-from fxhoudinimcp.tools import context  # noqa: F401
-from fxhoudinimcp.tools import workflows  # noqa: F401
-from fxhoudinimcp.tools import materials  # noqa: F401
-from fxhoudinimcp.tools import chops  # noqa: F401
-from fxhoudinimcp.tools import cache  # noqa: F401
-from fxhoudinimcp.tools import takes  # noqa: F401
+_TOOL_MODULES = (
+    "scene",
+    "nodes",
+    "graph",
+    "help",
+    "parameters",
+    "dops",
+    "animation",
+    "rendering",
+    "viewport",
+    "tops",
+    "cops",
+    "hda",
+    "vex",
+    "geometry",
+    "lops",
+    "context",
+    "workflows",
+    "materials",
+    "chops",
+    "cache",
+    "takes",
+)
+
+for _module_name in _TOOL_MODULES:
+    importlib.import_module(f"fxhoudinimcp.tools.{_module_name}")
+
+if code_execution_enabled():
+    # Raw interpreter access is intentionally absent from the advertised MCP
+    # surface unless both the user and the in-Houdini dispatcher opt in.
+    importlib.import_module("fxhoudinimcp.tools.code")

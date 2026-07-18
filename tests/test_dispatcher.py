@@ -12,15 +12,16 @@ sys.modules.setdefault("hou", MagicMock())
 sys.modules.setdefault("hdefereval", MagicMock())
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "houdini", "scripts", "python"))
 
+# Force hython fallback (no hdefereval threading)
+import fxhoudinimcp_server.dispatcher as _disp  # noqa: E402
 from fxhoudinimcp_server.dispatcher import (  # noqa: E402
+    _command_gate,
     _handler_registry,
     dispatch,
     list_commands,
     register_handler,
 )
 
-# Force hython fallback (no hdefereval threading)
-import fxhoudinimcp_server.dispatcher as _disp  # noqa: E402
 _disp.HAS_HDEFEREVAL = False
 
 
@@ -36,8 +37,12 @@ class TestHandlerRegistry:
         assert list_commands() == ["a.cmd", "b.cmd", "c.cmd"]
 
     def test_register_overwrites(self):
-        fn1 = lambda: "first"
-        fn2 = lambda: "second"
+        def fn1():
+            return "first"
+
+        def fn2():
+            return "second"
+
         register_handler("test.cmd", fn1)
         register_handler("test.cmd", fn2)
         assert _handler_registry["test.cmd"] is fn2
@@ -78,7 +83,17 @@ class TestDispatch:
         assert result["status"] == "error"
         assert result["error"]["code"] == "ValueError"
         assert "something went wrong" in result["error"]["message"]
-        assert "traceback" in result["error"]
+        assert "error_id" in result["error"]
+        assert "traceback" not in result["error"]
+
+    def test_busy_server_rejects_concurrent_command(self):
+        register_handler("test.slow", lambda: {})
+        assert _command_gate.acquire(blocking=False)
+        try:
+            result = dispatch("test.slow", {})
+        finally:
+            _command_gate.release()
+        assert result["error"]["code"] == "SERVER_BUSY"
 
     def test_timing_always_present(self):
         register_handler("test.noop", lambda **_: {})

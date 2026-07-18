@@ -1,165 +1,181 @@
-"""Tests for the HTTP bridge to Houdini."""
+"""Tests for the bounded authenticated HTTP bridge."""
 
 from __future__ import annotations
 
-# Built-in
-from unittest.mock import AsyncMock, MagicMock, patch
+import json
 
-# Third-party
 import httpx
 import pytest
+import pytest_asyncio
 
-# Internal
 from fxhoudinimcp.bridge import HoudiniBridge
 from fxhoudinimcp.errors import ConnectionError, HoudiniCommandError
+from fxhoudinimcp.security import AUTH_HEADER, SecurityConfigurationError
+
+_TOKEN = "t" * 48
+
+
+def _attach_transport(bridge: HoudiniBridge, handler) -> None:
+    bridge._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        headers={AUTH_HEADER: bridge.auth_token},
+        trust_env=False,
+    )
+
+
+@pytest_asyncio.fixture
+async def bridge():
+    instance = HoudiniBridge(auth_token=_TOKEN)
+    yield instance
+    await instance.close()
 
 
 class TestHoudiniBridgeInit:
     def test_default_url(self):
-        bridge = HoudiniBridge()
-        assert bridge.base_url == "http://localhost:8100"
-        assert bridge._api_url == "http://localhost:8100/api"
+        bridge = HoudiniBridge(auth_token=_TOKEN)
+        assert bridge.base_url == "http://127.0.0.1:8100"
+        assert bridge._api_url == "http://127.0.0.1:8100/api"
 
-    def test_custom_host_port(self):
-        bridge = HoudiniBridge(host="10.0.0.1", port=9090)
-        assert bridge.base_url == "http://10.0.0.1:9090"
+    def test_ipv6_loopback_url(self):
+        bridge = HoudiniBridge(host="::1", port=9090, auth_token=_TOKEN)
+        assert bridge.base_url == "http://[::1]:9090"
+
+    def test_remote_host_is_rejected(self):
+        with pytest.raises(SecurityConfigurationError):
+            HoudiniBridge(host="10.0.0.1", auth_token=_TOKEN)
+
+    def test_invalid_port_is_rejected(self):
+        with pytest.raises(ValueError):
+            HoudiniBridge(port=0, auth_token=_TOKEN)
 
 
 class TestExecute:
-    @pytest.fixture
-    def bridge(self):
-        return HoudiniBridge()
+    @pytest.mark.asyncio
+    async def test_success_and_auth_header(self, bridge):
+        async def handler(request: httpx.Request) -> httpx.Response:
+            assert request.headers[AUTH_HEADER] == _TOKEN
+            body = (await request.aread()).decode()
+            assert "mcp.execute" in body
+            return httpx.Response(
+                200,
+                json={"status": "success", "data": {"key": "val"}, "timing_ms": 5.0},
+            )
 
-    @pytest.fixture
-    def mock_response(self):
-        """A factory for mock httpx.Response objects."""
-        def _make(json_data, status_code=200):
-            resp = MagicMock(spec=httpx.Response)
-            resp.json.return_value = json_data
-            resp.status_code = status_code
-            resp.raise_for_status = MagicMock()
-            if status_code >= 400:
-                resp.raise_for_status.side_effect = httpx.HTTPStatusError(
-                    "error", request=MagicMock(), response=resp
-                )
-                resp.text = str(json_data)
-            return resp
-        return _make
+        _attach_transport(bridge, handler)
+        assert await bridge.execute("scene.get_info") == {"key": "val"}
 
     @pytest.mark.asyncio
-    async def test_success(self, bridge, mock_response):
-        resp = mock_response({"status": "success", "data": {"key": "val"}, "timing_ms": 5.0})
-        with patch.object(bridge, "_get_client") as mock_client:
-            client = AsyncMock()
-            client.post = AsyncMock(return_value=resp)
-            mock_client.return_value = client
+    async def test_houdini_error_raises_command_error(self, bridge):
+        async def handler(_request):
+            return httpx.Response(
+                200,
+                json={
+                    "status": "error",
+                    "error": {"code": "NODE_NOT_FOUND", "message": "Node not found: /bad"},
+                },
+            )
 
-            result = await bridge.execute("scene.get_info")
-            assert result == {"key": "val"}
-            client.post.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_houdini_error_raises_command_error(self, bridge, mock_response):
-        resp = mock_response({
-            "status": "error",
-            "error": {"code": "NODE_NOT_FOUND", "message": "Node not found: /bad"},
-        })
-        with patch.object(bridge, "_get_client") as mock_client:
-            client = AsyncMock()
-            client.post = AsyncMock(return_value=resp)
-            mock_client.return_value = client
-
-            with pytest.raises(HoudiniCommandError) as exc_info:
-                await bridge.execute("nodes.get_info", {"path": "/bad"})
-            assert exc_info.value.code == "NODE_NOT_FOUND"
+        _attach_transport(bridge, handler)
+        with pytest.raises(HoudiniCommandError) as exc_info:
+            await bridge.execute("nodes.get_info", {"path": "/bad"})
+        assert exc_info.value.code == "NODE_NOT_FOUND"
 
     @pytest.mark.asyncio
     async def test_connect_error(self, bridge):
-        with patch.object(bridge, "_get_client") as mock_client:
-            client = AsyncMock()
-            client.post = AsyncMock(side_effect=httpx.ConnectError("refused"))
-            mock_client.return_value = client
+        async def handler(request):
+            raise httpx.ConnectError("refused", request=request)
 
-            with pytest.raises(ConnectionError):
-                await bridge.execute("scene.get_info")
+        _attach_transport(bridge, handler)
+        with pytest.raises(ConnectionError, match="Cannot connect"):
+            await bridge.execute("scene.get_info")
 
     @pytest.mark.asyncio
     async def test_timeout_error(self, bridge):
-        with patch.object(bridge, "_get_client") as mock_client:
-            client = AsyncMock()
-            client.post = AsyncMock(side_effect=httpx.ReadTimeout("timeout"))
-            mock_client.return_value = client
+        async def handler(request):
+            raise httpx.ReadTimeout("timeout", request=request)
 
-            with pytest.raises(ConnectionError) as exc_info:
-                await bridge.execute("scene.get_info")
-            assert "timed out" in str(exc_info.value)
+        _attach_transport(bridge, handler)
+        with pytest.raises(ConnectionError, match="timed out"):
+            await bridge.execute("scene.get_info")
 
     @pytest.mark.asyncio
-    async def test_http_status_error(self, bridge, mock_response):
-        resp = mock_response({"error": "server error"}, status_code=500)
-        with patch.object(bridge, "_get_client") as mock_client:
-            client = AsyncMock()
-            client.post = AsyncMock(return_value=resp)
-            mock_client.return_value = client
+    async def test_auth_status_is_sanitized(self, bridge):
+        async def handler(_request):
+            return httpx.Response(401, json={"error": "do not reflect this"})
 
-            with pytest.raises(ConnectionError) as exc_info:
-                await bridge.execute("scene.get_info")
-            assert "500" in str(exc_info.value)
+        _attach_transport(bridge, handler)
+        with pytest.raises(ConnectionError, match="authentication") as exc_info:
+            await bridge.execute("scene.get_info")
+        assert "do not reflect" not in str(exc_info.value)
 
     @pytest.mark.asyncio
-    async def test_raw_result_fallback(self, bridge, mock_response):
-        """When response isn't wrapped in status/data, return it directly."""
-        resp = mock_response({"directly": "returned"})
-        with patch.object(bridge, "_get_client") as mock_client:
-            client = AsyncMock()
-            client.post = AsyncMock(return_value=resp)
-            mock_client.return_value = client
+    async def test_raw_result_fallback(self, bridge):
+        async def handler(_request):
+            return httpx.Response(200, json={"directly": "returned"})
 
-            result = await bridge.execute("some.command")
-            assert result == {"directly": "returned"}
+        _attach_transport(bridge, handler)
+        assert await bridge.execute("some.command") == {"directly": "returned"}
+
+    @pytest.mark.asyncio
+    async def test_invalid_json_is_rejected(self, bridge):
+        async def handler(_request):
+            return httpx.Response(200, content=b"not-json")
+
+        _attach_transport(bridge, handler)
+        with pytest.raises(ConnectionError, match="invalid JSON"):
+            await bridge.execute("some.command")
+
+    @pytest.mark.asyncio
+    async def test_response_limit(self):
+        bridge = HoudiniBridge(auth_token=_TOKEN, response_limit=64)
+
+        async def handler(_request):
+            return httpx.Response(200, content=b"x" * 65)
+
+        _attach_transport(bridge, handler)
+        with pytest.raises(ConnectionError, match="response exceeds"):
+            await bridge.execute("some.command")
+        await bridge.close()
+
+    @pytest.mark.asyncio
+    async def test_request_limit(self):
+        bridge = HoudiniBridge(auth_token=_TOKEN, request_limit=64)
+        with pytest.raises(ConnectionError, match="Request exceeds"):
+            await bridge.execute("some.command", {"payload": "x" * 100})
+        await bridge.close()
 
 
 class TestHealthCheck:
     @pytest.mark.asyncio
-    async def test_success(self):
-        bridge = HoudiniBridge()
-        resp = MagicMock(spec=httpx.Response)
-        resp.json.return_value = {"status": "ok", "houdini_version": "21.0.440"}
-        resp.raise_for_status = MagicMock()
+    async def test_success(self, bridge):
+        async def handler(_request):
+            return httpx.Response(200, json={"status": "ok", "houdini_version": "22.0.368"})
 
-        with patch.object(bridge, "_get_client") as mock_client:
-            client = AsyncMock()
-            client.post = AsyncMock(return_value=resp)
-            mock_client.return_value = client
-
-            result = await bridge.health_check()
-            assert result["houdini_version"] == "21.0.440"
+        _attach_transport(bridge, handler)
+        result = await bridge.health_check()
+        assert result["houdini_version"] == "22.0.368"
 
     @pytest.mark.asyncio
-    async def test_failure_raises_connection_error(self):
-        bridge = HoudiniBridge()
-        with patch.object(bridge, "_get_client") as mock_client:
-            client = AsyncMock()
-            client.post = AsyncMock(side_effect=httpx.ConnectError("refused"))
-            mock_client.return_value = client
+    async def test_non_object_response_is_rejected(self, bridge):
+        async def handler(_request):
+            return httpx.Response(200, content=json.dumps(["ok"]).encode())
 
-            with pytest.raises(ConnectionError):
-                await bridge.health_check()
+        _attach_transport(bridge, handler)
+        with pytest.raises(ConnectionError, match="invalid response"):
+            await bridge.health_check()
 
 
 class TestClose:
     @pytest.mark.asyncio
     async def test_close_with_client(self):
-        bridge = HoudiniBridge()
-        mock_client = AsyncMock()
-        mock_client.is_closed = False
-        bridge._client = mock_client
-
+        bridge = HoudiniBridge(auth_token=_TOKEN)
+        client = httpx.AsyncClient()
+        bridge._client = client
         await bridge.close()
-        mock_client.aclose.assert_called_once()
+        assert client.is_closed
         assert bridge._client is None
 
     @pytest.mark.asyncio
     async def test_close_without_client(self):
-        bridge = HoudiniBridge()
-        await bridge.close()  # should not raise
+        bridge = HoudiniBridge(auth_token=_TOKEN)
+        await bridge.close()

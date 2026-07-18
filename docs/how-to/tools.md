@@ -2,7 +2,8 @@
 
 ## Overview
 
-fxhoudinimcp exposes **179 tools** across **22 categories**, covering every major Houdini context.
+fxhoudinimcp exposes **175 tools by default** across **22 categories**, covering
+every major Houdini context. Four direct code/environment tools are opt-in.
 
 Once connected, your AI assistant can:
 
@@ -82,7 +83,7 @@ Viewport capture, render node management, render settings, and launch renders.
 
 Create/edit wrangle nodes and validate VEX code.
 
-### Code Execution (4 tools)
+### Code Execution (4 opt-in tools)
 
 Execute Python, HScript, expressions, and manage environment variables.
 

@@ -533,7 +533,9 @@ class TestMopUp:
         assert "tx" in str(schema) or "translate" in str(schema).lower()
 
     def test_vex_extras(self, call):
-        call("nodes.create_node", parent_path="/obj", node_type="geo", name="g")
+        geo = call(
+            "nodes.create_node", parent_path="/obj", node_type="geo", name="g"
+        )["node_path"]
         wrangle = call(
             "vex.create_wrangle", parent_path="/obj/g", vex_code="@Cd = {1,1,1};"
         )["node_path"]
@@ -542,13 +544,13 @@ class TestMopUp:
         assert "{0,0,1}" in str(code)
         validated = call("vex.validate_vex", node_path=wrangle)
         assert validated["is_valid"] is True, validated
-        call(
+        expression = call(
             "vex.create_vex_expression",
-            node_path=wrangle,
+            node_path=geo,
             parm_name="tx",
-            expression="@Frame",
-            allow_error=True,
+            vex_code="$F",
         )
+        assert expression["vex_code"] == "$F"
 
     def test_lops_and_materials_extras(self, call):
         lopnet = call(

@@ -57,8 +57,8 @@ Goal: {scene_description}
 | Lights | light, distantlight, domelight, lightmixer, portallight, geometrylight, lightlinker |
 | Rendering | karmarendersettings, renderproduct, rendervar, rendersettings |
 | Karma effects | karmaphysicalsky, karmaskyatmosphere, karmafogbox, karmacryptomatte, karmashadowcatcher, backgroundplate |
-| Instancing | instancer, modifypointinstances, splitpointinstancers, retimeinstances |
-| Layout | layout, drop, editprototypes |
+| Instancing | pointinstancer, modifypointinstances, splitpointinstancers, retimeinstances |
+| Layout | drop, editprototypes |
 | Pruning/config | prune, configurelayer, configureprimitive, drawmode, configurestage |
 | USD editing | editproperties, addvariant, setvariant, collection, scope, graftbranches, graftstages, splitscene, copyproperty, modifypaths |
 | Constraints | blendconstraint, followpathconstraint, lookatconstraint, parentconstraint |

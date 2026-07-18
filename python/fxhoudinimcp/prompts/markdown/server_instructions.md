@@ -1,4 +1,6 @@
-MCP server for SideFX Houdini with 177 tools across 21 categories.
+MCP server for SideFX Houdini with 175 safe-default tools across 22 categories.
+Four direct interpreter/environment tools exist only when the user explicitly
+enables trusted code execution.
 
 ## SENIOR ARTIST DISCIPLINE — work like a Houdini veteran, not a script kid
 
@@ -35,7 +37,7 @@ Producing geometry in a wrangle when native nodes exist is a failure, not a shor
 2.  Workflow tools — setup\_pyro\_sim, setup\_rbd\_sim, setup\_flip\_sim, setup\_vellum\_sim, create\_light\_rig, setup\_render, create\_material, assign\_material — when one matches the task exactly.
 3.  Native nodes via create\_node / create\_lop\_node / create\_cop\_node / create\_chop\_node + connect\_nodes\_batch — for one-or-two-node edits to existing networks. Use set\_parameters (batch) to set multiple params in one call.
 4.  VEX wrangles via create\_wrangle — ONLY when no built-in node can express the logic. Call list\_node\_types first.
-5.  execute\_python — absolute last resort. NEVER use it to create nodes, set parameters, connect nodes, or write Python SOPs.
+5.  execute\_python — available only in an explicitly trusted code-execution session; absolute last resort. NEVER use it to create nodes, set parameters, connect nodes, or write Python SOPs.
 
 ## COMMONLY MISSED NODE DOMAINS — search these before writing code
 
@@ -82,8 +84,8 @@ The lists below are search hints, not exhaustive. Always call `list_node_types(c
 *   Karma effects: karmaphysicalsky, karmaskyatmosphere, karmafogbox, karmatexturebaker, karmacryptomatte, backgroundplate
 *   Materials: materiallibrary, assignmaterial, editmaterialproperties, materialvariation, materiallinker
 *   Lights: light, distantlight, domelight, lightmixer, portallight, geometrylight, lightlinker, lpetag
-*   Instancing: instancer, modifypointinstances, splitpointinstancers, extractinstances
-*   Layout: layout, drop, edit, editprototypes
+*   Instancing: pointinstancer, modifypointinstances, splitpointinstancers, extractinstances
+*   Layout: drop, edit, editprototypes
 *   Config: prune, configurelayer, configureprimitive, drawmode, configurestage
 *   USD editing: editproperties, addvariant, setvariant, collection, scope, graftbranches, graftstages, splitscene, copyproperty, modifypaths
 *   Constraints: filter='constraint' — blendconstraint, followpathconstraint, lookatconstraint, parentconstraint, surfaceconstraint
